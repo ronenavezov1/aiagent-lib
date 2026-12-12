@@ -2,12 +2,10 @@ package com.aiagent.lib
 
 import com.aiagent.lib.agent.AgentConfig
 import com.aiagent.lib.agent.AiAgent
-import com.aiagent.lib.agent.AgentHistory
 import com.aiagent.lib.llm.AnthropicLlmClient
 import com.aiagent.lib.llm.GoogleLlmClient
 import com.aiagent.lib.llm.LlmClient
 import com.aiagent.lib.llm.LocalLlmClient
-import com.aiagent.lib.llm.ModelTier
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,7 +16,7 @@ import kotlin.test.assertFalse
  *
  *   ANTHROPIC_API_KEY                  Claude, עם כלי
  *   GEMINI_API_KEY + GEMINI_MODEL      Gemini, עם כלי
- *   OLLAMA=1                           המודל המקומי, בלי כלים (לא כל מודל תומך)
+ *   OLLAMA_MODEL (+ OLLAMA_URL)        המודל המקומי, עם כלי. בלי כתובת — localhost
  */
 class LiveLlmTest {
 
@@ -54,12 +52,8 @@ class LiveLlmTest {
     }
 
     @Test
-    fun local() = runBlocking {
-        if (!live) return@runBlocking
-        if (env("OLLAMA") == null) return@runBlocking
-        val client = LocalLlmClient()
-        val response = client.sendMessage("live", "ענה במילה אחת.", listOf(AgentHistory.UserInput("איזה צבע השמיים?")), emptyList(), ModelTier.FAST)
-        println("=== ${client.providerName}: ${response.textReply}")
-        assertFalse(response.textReply.isNullOrBlank())
+    fun local() {
+        if (!live) return
+        withTool(LocalLlmClient(fastModel = env("OLLAMA_MODEL") ?: return, baseUrl = env("OLLAMA_URL") ?: "http://localhost:11434"))
     }
 }

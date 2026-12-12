@@ -24,6 +24,8 @@ dependencies {
     implementation("com.anthropic:anthropic-java:2.34.0")
     implementation("com.google.genai:google-genai:1.76.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    // המודל המקומי. לא java.net.http — אין אותו באנדרואיד. אותה גרסה שה-SDK של Anthropic מביא.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation(kotlin("test"))
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

@@ -2,7 +2,7 @@ package com.aiagent.lib.llm
 
 import com.aiagent.lib.agent.AgentCapability
 import com.aiagent.lib.agent.AgentHistory
-import kotlinx.coroutines.future.await
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -15,16 +15,21 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.time.Duration
 
 /**
- * מימוש מקומי של [LlmClient] — מודל שרץ על המחשב דרך Ollama (`/api/chat`).
+ * מימוש מקומי של [LlmClient] — מודל שרץ אצלך דרך Ollama (`/api/chat`): על המחשב הזה, או
+ * על מחשב אחר ברשת הביתית. הרשת דרך OkHttp, כי `java.net.http` לא קיים באנדרואיד.
  *
- * 1. **רק FAST.** מודל מקומי (למשל `gemma2:27b`) לא מספיק חכם ל-SMART —
+ * 1. **רק FAST.** מודל מקומי (למשל `gemma4:12b`) לא מספיק חכם ל-SMART —
  *    סוכן שמבקש SMART מקבל שגיאה ברורה, ולא מודל טיפש בשקט.
  *
  * 2. **לא כל מודל תומך בכלים.** מודל בלי תמיכה מחזיר 400 ברגע שנשלחות לו
@@ -32,20 +37,33 @@ import java.time.Duration
  *
  * 3. **בלי מזהי כלים.** תוצאה מוצמדת לקריאה לפי `tool_name`.
  *
- * @param timeout מודל מקומי על מעבד יכול לחשוב דקות, לא שניות.
+ * 4. **בלי חשיבה.** מודלים שיודעים לחשוב חושבים ב-Ollama כברירת מחדל. זה FAST — מבקשים
+ *    שלא. מודל שלא יודע לחשוב מתעלם מזה.
+ *
+ * @param fastModel השם ב-Ollama, למשל `gemma4:12b` (`ollama list`).
+ * @param baseUrl   הכתובת של Ollama, למשל `http://192.168.0.10:11434`.
+ * @param timeout   מודל מקומי על מעבד יכול לחשוב דקות, לא שניות.
  */
 class LocalLlmClient(
-    private val baseUrl: String = "http://localhost:11434",
-    private val timeout: Duration = Duration.ofMinutes(5),
+    private val fastModel: String,
+    baseUrl: String = "http://localhost:11434",
+    timeout: Duration = Duration.ofMinutes(5),
     retry: RetryPolicy = RetryPolicy(),
 ) : BaseLlmClient("Local (Ollama)", retry = retry) {
 
     override fun modelNameFor(tier: ModelTier): String = when (tier) {
-        ModelTier.FAST -> "gemma2:27b"
+        ModelTier.FAST -> fastModel
         ModelTier.SMART -> throw IllegalArgumentException("למודל מקומי יש רק FAST. לסוכן שצריך SMART — Claude.")
     }
 
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    private val chatUrl = baseUrl.trimEnd('/') + "/api/chat"
+
+    // מחשב כבוי מתגלה תוך 5 שניות; תשובה — עד [timeout]. ברירת המחדל של OkHttp לקריאה היא 10 שניות.
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .readTimeout(timeout)
+        .callTimeout(timeout)
+        .build()
 
     override fun buildRequestPayload(
         system: String,
@@ -60,16 +78,15 @@ class LocalLlmClient(
 
     @Throws(LlmSendException::class)
     override suspend fun executeNetworkCall(agentId: String, payload: Any): LlmResponse {
-        val request = HttpRequest.newBuilder(URI("$baseUrl/api/chat"))
-            .timeout(timeout)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(json.encodeToString(payload as OllamaRequest)))
+        val request = Request.Builder()
+            .url(chatUrl)
+            .post(json.encodeToString(payload as OllamaRequest).toRequestBody(JSON_TYPE))
             .build()
 
-        val response = http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()
-        if (response.statusCode() != 200) throw LocalLlmException(response.statusCode(), errorOf(response.body()))
+        val (status, body) = send(request)
+        if (status != 200) throw LocalLlmException(status, errorOf(body))
 
-        val answer = json.decodeFromString<OllamaResponse>(response.body())
+        val answer = json.decodeFromString<OllamaResponse>(body)
         val funcCalls = answer.message.toolCalls.orEmpty().map { call ->
             FunctionCall(call.function.name, call.function.arguments.mapValues { (_, v) -> (v as? JsonPrimitive)?.content ?: v.toString() })
         }
@@ -79,6 +96,21 @@ class LocalLlmClient(
             inputTokens = answer.promptEvalCount,
             outputTokens = answer.evalCount,
         )
+    }
+
+    /** OkHttp מחכה ב-thread משלו, והקורוטינה לא תופסת אחד. ביטול הקורוטינה סוגר את הבקשה — והמודל מפסיק לעבוד. */
+    private suspend fun send(request: Request): Pair<Int, String> = suspendCancellableCoroutine { continuation ->
+        val call = http.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use { it.code to it.body?.string().orEmpty() } })
+            }
+        })
     }
 
     /** 4xx מ-Ollama: מודל שלא קיים, או מודל שלא תומך בכלים. ניסיון חוזר לא ישנה את זה. */
@@ -156,6 +188,8 @@ class LocalLlmClient(
         runCatching { json.parseToJsonElement(body).jsonObject["error"]!!.jsonPrimitive.content }.getOrDefault(body)
 
     private companion object {
+        val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+
         val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true // "stream": false ו-"type": "function" חייבים להישלח
@@ -176,6 +210,7 @@ private data class OllamaRequest(
     val messages: List<OllamaMessage>,
     val tools: List<OllamaTool>? = null,
     val stream: Boolean = false,
+    val think: Boolean = false,
 )
 
 @Serializable

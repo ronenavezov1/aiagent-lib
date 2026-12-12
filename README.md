@@ -38,7 +38,7 @@ com.aiagent.lib
 ```kotlin
 val llm = AnthropicLlmClient(apiKey = key)                         // Claude Opus 5.5
 // val llm = GoogleLlmClient(apiKey = key, fastModel = "<מודל>")   // Gemini
-// val llm = LocalLlmClient(fastModel = "gemma2:27b")              // Ollama על המחשב
+// val llm = LocalLlmClient(fastModel = "gemma4:12b", baseUrl = "http://192.168.0.10:11434")   // Ollama, בבית
 
 val agent = AiAgent(
     AgentConfig(
@@ -59,7 +59,7 @@ val answer = agent.processInput("מה מזג האוויר בתל אביב?")
 |---|---|---|---|
 | `AnthropicLlmClient` | Sonnet 5.5 (effort נמוך) / Opus 5.5 (effort גבוה) | התור של המודל חוזר אליו כמו שהוא | fallback בצד השרת כשמסווג הבטיחות מסרב |
 | `GoogleLlmClient` | מודל אחר לכל דרגה | החתימה חוזרת על אותה קריאה | |
-| `LocalLlmClient` | רק FAST — SMART זורק שגיאה | — | לא כל מודל מקומי תומך בכלים |
+| `LocalLlmClient` | רק FAST — SMART זורק שגיאה | כבויה | לא כל מודל מקומי תומך בכלים. עובד גם באנדרואיד (OkHttp) |
 
 שלושתם עוברים דרך `BaseLlmClient`: ניסיונות חוזרים (`RetryPolicy`, ברירת מחדל 5) ובדיקה
 שהתשובה לא ריקה.
@@ -90,7 +90,7 @@ JAVA_HOME=$HOME/.jdks/openjdk-26.0.1 ./gradlew test
 מול ספקים אמיתיים (עולה כמה סנטים), כל ספק שיש לו הגדרות בסביבה:
 
 ```bash
-LIVE_LLM=1 ANTHROPIC_API_KEY=... OLLAMA=1 ./gradlew test --tests '*LiveLlmTest*'
+LIVE_LLM=1 ANTHROPIC_API_KEY=... OLLAMA_MODEL=gemma4:12b ./gradlew test --tests '*LiveLlmTest*'
 ```
 
 ## מה השתנה לעומת date-with-roni
